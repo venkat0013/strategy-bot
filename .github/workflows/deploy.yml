@@ -46,13 +46,23 @@ jobs:
   deploy:
     needs: build
     runs-on: ubuntu-latest
+    env:
+      SSH_HOST: ${{ secrets.SSH_HOST }}
+      SSH_USER: ${{ secrets.SSH_USER }}
+      SSH_PORT: ${{ secrets.SSH_PORT || 22 }}
     steps:
+      - uses: actions/checkout@v4
+
       - name: Set up SSH
+        env:
+          SSH_KEY: ${{ secrets.SSH_KEY }}
         run: |
           install -m 700 -d ~/.ssh
-          printf '%s\n' "${{ secrets.SSH_KEY }}" > ~/.ssh/id_deploy
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/id_deploy
           chmod 600 ~/.ssh/id_deploy
-          ssh-keyscan -p "${{ secrets.SSH_PORT || 22 }}" -H "${{ secrets.SSH_HOST }}" >> ~/.ssh/known_hosts
+          # Fails here if SSH_KEY is not a valid private key
+          ssh-keygen -y -f ~/.ssh/id_deploy | ssh-keygen -lf - | sed 's/^/Key fingerprint: /'
+          ssh-keyscan -p "$SSH_PORT" -H "$SSH_HOST" >> ~/.ssh/known_hosts
 
       - name: Deploy on server
         env:
@@ -62,19 +72,10 @@ jobs:
           AUTH_USER: ${{ secrets.AUTH_USER }}
           AUTH_PASS: ${{ secrets.AUTH_PASS }}
         run: |
-          ssh -i ~/.ssh/id_deploy -p "${{ secrets.SSH_PORT || 22 }}" \
-            "${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }}" 'bash -s' <<EOF
-          set -euo pipefail
-          echo '$GHCR_TOKEN' | docker login ghcr.io -u '$GHCR_USER' --password-stdin
-          docker pull '$IMAGE'
-          docker logout ghcr.io
-          docker rm -f $CONTAINER 2>/dev/null || true
-          docker run -d --name $CONTAINER --restart unless-stopped \
-            -p $APP_PORT:8000 -v $VOLUME:/data \
-            -e AUTH_USER='$AUTH_USER' -e AUTH_PASS='$AUTH_PASS' '$IMAGE'
-          for i in \$(seq 1 20); do
-            if curl -fsS http://localhost:$APP_PORT/healthz >/dev/null; then echo "healthy"; docker image prune -f >/dev/null; exit 0; fi
-            sleep 3
-          done
-          docker logs --tail 50 $CONTAINER; exit 1
-          EOF
+          {
+            for v in IMAGE GHCR_USER GHCR_TOKEN AUTH_USER AUTH_PASS CONTAINER VOLUME APP_PORT; do
+              printf 'export %s=%q\n' "$v" "${!v}"
+            done
+            cat deploy/remote.sh
+          } | ssh -i ~/.ssh/id_deploy -p "$SSH_PORT" -o IdentitiesOnly=yes -o BatchMode=yes \
+              "$SSH_USER@$SSH_HOST" 'bash -s'
