@@ -1,0 +1,66 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>151 Strategies · Paper Bot</title>
+<style>
+:root{--bg:#0b0e11;--card:#161a1e;--b:#2b3139;--t:#eaecef;--m:#848e9c;--g:#0ecb81;--r:#f6465d;--y:#f0b90b}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--t);font:14px system-ui,sans-serif}
+main{max-width:1000px;margin:auto;padding:12px;display:grid;gap:12px;grid-template-columns:1fr 1fr}
+@media(max-width:760px){main{grid-template-columns:1fr}}
+.card{background:var(--card);border:1px solid var(--b);border-radius:10px;padding:12px}.full{grid-column:1/-1}
+h2{margin:0 0 8px;font-size:13px;color:var(--m);text-transform:uppercase;letter-spacing:.05em}
+label{display:block;font-size:12px;color:var(--m);margin:6px 0 2px}
+input,select{width:100%;padding:8px;background:var(--bg);color:var(--t);border:1px solid var(--b);border-radius:6px}
+.row{display:grid;grid-template-columns:1fr 1fr;gap:8px}button{padding:9px 12px;border:0;border-radius:6px;font-weight:600;cursor:pointer;color:#000;background:var(--y)}
+button.g{background:var(--g)}button.r{background:var(--r);color:#fff}button.x{background:var(--b);color:var(--t)}
+.btns{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}.big{font-size:22px;font-weight:700}
+.g{color:var(--g)}.r{color:var(--r)}.m{color:var(--m)}table{width:100%;border-collapse:collapse;font-size:12px}
+td,th{padding:4px;text-align:left;border-bottom:1px solid var(--b)}.scroll{overflow-x:auto;max-height:220px;overflow-y:auto}
+canvas{width:100%;height:120px}#msg{margin-top:8px;font-size:12px}
+</style></head><body><main>
+<div class="card full"><div class="row"><div><div class="m">Equity <span id="run"></span></div><div class="big" id="eq">–</div></div>
+<div><div class="m">Mark price</div><div class="big" id="mid">–</div></div></div><canvas id="cv"></canvas>
+<div id="err" class="r"></div></div>
+
+<div class="card"><h2>Trade inputs</h2>
+<label>Market (symbol or Hyperliquid link)</label><input id="market" placeholder="BTC or https://app.hyperliquid.xyz/trade/ETH">
+<div class="row"><div><label>Strategy</label><select id="strategy"><option value="hp_filter">HP filter trend (8.1)</option><option value="knn">k-nearest neighbors (3.17)</option></select></div>
+<div><label>Candle timeframe</label><select id="tf"><option>15m</option><option>1h</option><option>4h</option><option>1d</option></select></div></div>
+<div class="row"><div><label>Starting balance $ (on Reset)</label><input id="balance" type="number"></div><div><label>Leverage x</label><input id="leverage" type="number"></div>
+<div><label>Position size % of equity</label><input id="size_pct" type="number"></div><div><label>Slippage %</label><input id="slippage_pct" type="number" step="0.01"></div>
+<div><label>Taker fee %</label><input id="fee_pct" type="number" step="0.001"></div><div><label>Allow shorts</label><select id="allow_short"><option value="true">Yes</option><option value="false">No (long only)</option></select></div>
+<div><label>Stop loss % (0 = off)</label><input id="sl_pct" type="number" step="0.1"></div><div><label>Take profit % (0 = off)</label><input id="tp_pct" type="number" step="0.1"></div><div><label>SL/TP % measured on</label><select id="tpsl_basis"><option value="roe">Margin return (ROE)</option><option value="price">Price move</option></select></div></div>
+<div id="p_hp_filter" class="row"><div><label>Window (candles)</label><input id="hp_window" type="number"></div><div><label>λ (0 = 100·n²)</label><input id="hp_lam" type="number"></div>
+<div><label>T1 fast MA</label><input id="hp_t1" type="number"></div><div><label>T2 slow MA</label><input id="hp_t2" type="number"></div></div>
+<div id="p_knn" class="row"><div><label>Horizon T (candles)</label><input id="knn_T" type="number"></div><div><label>Train size</label><input id="knn_train" type="number"></div>
+<div><label>Entry z1 %</label><input id="knn_z1" type="number" step="0.1"></div><div><label>Exit z2 %</label><input id="knn_z2" type="number" step="0.1"></div></div>
+<div class="btns"><button onclick="save()">Save</button><button class="g" onclick="ctl('start')">Start</button><button class="x" onclick="ctl('stop')">Stop</button>
+<button class="r" onclick="ctl('close')">Close position</button><button class="x" onclick="confirm('Reset account?')&&ctl('reset')">Reset</button></div><div id="msg" class="m"></div></div>
+
+<div class="card"><h2>Position &amp; signal</h2><div id="pos" class="m">No open position</div><h2 style="margin-top:14px">Last signal</h2><div id="sig" class="m">–</div>
+<h2 style="margin-top:14px">Log</h2><div class="scroll" id="log"></div></div>
+<div class="card full"><h2>Closed trades</h2><div class="scroll"><table><thead><tr><th>Closed</th><th>Side</th><th>Entry</th><th>Exit</th><th>PnL $</th><th>Why</th></tr></thead><tbody id="tr"></tbody></table></div></div>
+</main><script>
+const $=i=>document.getElementById(i),N=["balance","leverage","size_pct","slippage_pct","fee_pct","sl_pct","tp_pct"],
+PP={hp_filter:["window","lam","t1","t2"],knn:["T","train","z1","z2"]},pre={hp_filter:"hp",knn:"knn"};
+const f=(v,d=2)=>v==null?"–":Number(v).toLocaleString(undefined,{maximumFractionDigits:d}),cl=v=>v>=0?"g":"r";
+function show(){for(const s in pre)$("p_"+s).style.display=$("strategy").value==s?"":"none"}
+$("strategy").onchange=show;
+function fill(c){$("market").value=c.market;$("strategy").value=c.strategy;$("tf").value=c.tf;$("allow_short").value=String(c.allow_short);$("tpsl_basis").value=c.tpsl_basis||"roe";
+ N.forEach(k=>$(k).value=c[k]);for(const s in PP)PP[s].forEach(k=>$(pre[s]+"_"+k).value=c[s][k]);show()}
+function collect(){const d={market:$("market").value,strategy:$("strategy").value,tf:$("tf").value,allow_short:$("allow_short").value=="true",tpsl_basis:$("tpsl_basis").value};
+ N.forEach(k=>d[k]=$(k).value);for(const s in PP){d[s]={};PP[s].forEach(k=>d[s][k]=$(pre[s]+"_"+k).value)}return d}
+async function post(u,b){const r=await fetch(u,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(b)});return[r.ok,await r.json()]}
+async function save(){const[ok,j]=await post("/api/config",collect());$("msg").textContent=ok?"Saved":j.error;$("msg").className=ok?"g":"r";if(ok)fill(j.cfg)}
+async function ctl(a){const[ok,j]=await post("/api/control",{action:a});$("msg").textContent=ok?a+" ok":j.error;if(a=="reset"){init()}refresh()}
+function chart(c){const cv=$("cv"),x=cv.getContext("2d");cv.width=cv.clientWidth*2;cv.height=240;x.clearRect(0,0,cv.width,240);if(c.length<2)return;
+ const v=c.map(p=>p[1]),lo=Math.min(...v),hi=Math.max(...v)||1,sp=hi-lo||1;x.strokeStyle=v.at(-1)>=v[0]?"#0ecb81":"#f6465d";x.lineWidth=3;x.beginPath();
+ v.forEach((y,i)=>{const X=i/(v.length-1)*cv.width,Y=225-(y-lo)/sp*210;i?x.lineTo(X,Y):x.moveTo(X,Y)});x.stroke()}
+async function refresh(){const s=await (await fetch("/api/state")).json();
+ $("eq").innerHTML=`$${f(s.equity)} <span class="${cl(s.equity-s.cfg.balance)}" style="font-size:14px">${f(s.equity-s.cfg.balance)}</span>`;
+ $("mid").textContent=f(s.mid,6);$("run").innerHTML=s.running?'<span class="g">● running</span>':'<span class="r">● stopped</span>';$("err").textContent=s.error||"";chart(s.curve);
+ const p=s.pos;$("pos").innerHTML=p?`<b class="${p.side>0?"g":"r"}">${p.side>0?"LONG":"SHORT"} ${s.cfg.market} ${p.lev}x</b><br>Entry ${f(p.entry,6)} · Size $${f(p.notional)}<br>Liq ${f(p.liq,6)} · SL ${f(p.sl,6)} · TP ${f(p.tp,6)}<br>Unrealized <b class="${cl(p.upnl)}">$${f(p.upnl)}</b>`:"No open position";
+ $("sig").textContent=s.signal?`${s.signal.candle.slice(0,16)} → ${["short","flat","long"][s.signal.weight+1]} (${s.signal.info})`:"–";
+ $("log").innerHTML=s.logs.map(l=>`<div><span class="m">${l.t}</span> ${l.msg}</div>`).join("");
+ $("tr").innerHTML=s.trades.map(t=>`<tr><td>${t.t_close.slice(5,16)}</td><td class="${t.side>0?"g":"r"}">${t.side>0?"L":"S"}</td><td>${f(t.entry,6)}</td><td>${f(t.exit,6)}</td><td class="${cl(t.pnl)}">${f(t.pnl)}</td><td>${t.reason}</td></tr>`).join("")}
+async function init(){fill((await (await fetch("/api/state")).json()).cfg)}
+init();refresh();setInterval(refresh,5000);
+</script></body></html>

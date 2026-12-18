@@ -1,0 +1,6 @@
+flask
+requests
+pandas
+numpy
+statsmodels
+scikit-learn
